@@ -341,6 +341,23 @@ public class GhidraMCPPlugin extends Plugin {
             sendResponse(exchange, listDefinedStrings(offset, limit, filter));
         });
 
+        server.createContext("/get_bytes", exchange -> {
+            Map<String, String> qparams = parseQueryParams(exchange);
+            String address = qparams.get("address");
+            int length = parseIntOrDefault(qparams.get("length"), 256);
+            sendResponse(exchange, getBytes(address, length));
+        });
+
+        server.createContext("/list_programs", exchange -> {
+            sendResponse(exchange, listOpenPrograms());
+        });
+
+        server.createContext("/set_current_program", exchange -> {
+            Map<String, String> params = parsePostParams(exchange);
+            String name = params.get("name");
+            sendResponse(exchange, setCurrentProgram(name));
+        });
+
         server.setExecutor(null);
         new Thread(() -> {
             try {
@@ -1530,6 +1547,162 @@ public class GhidraMCPPlugin extends Plugin {
     // ----------------------------------------------------------------------------------
     // Utility: parse query params, parse post params, pagination, etc.
     // ----------------------------------------------------------------------------------
+
+    /**
+     * Read raw bytes from program memory at the specified address.
+     * Returns hex dump with both hex and ASCII representation.
+     */
+    private String getBytes(String addressStr, int length) {
+        Program program = getCurrentProgram();
+        if (program == null) return "No program loaded";
+        if (addressStr == null || addressStr.isEmpty()) return "No address provided";
+
+        // Cap length to prevent excessive reads
+        if (length > 65536) length = 65536;
+        if (length <= 0) length = 256;
+
+        try {
+            // Parse address (strip 0x prefix if present)
+            String hexStr = addressStr.trim();
+            if (hexStr.startsWith("0x") || hexStr.startsWith("0X")) {
+                hexStr = hexStr.substring(2);
+            }
+            Address addr = program.getAddressFactory().getDefaultAddressSpace().getAddress(hexStr);
+
+            byte[] bytes = new byte[length];
+            int bytesRead = program.getMemory().getBytes(addr, bytes, 0, length);
+
+            StringBuilder sb = new StringBuilder();
+            // Header
+            sb.append("Address: ").append(addr.toString()).append("\n");
+            sb.append("Bytes read: ").append(bytesRead).append("\n\n");
+
+            // Hex dump with ASCII (16 bytes per line)
+            for (int i = 0; i < bytesRead; i += 16) {
+                // Address column
+                sb.append(String.format("%s: ", addr.add(i).toString()));
+
+                // Hex column
+                StringBuilder ascii = new StringBuilder();
+                for (int j = 0; j < 16; j++) {
+                    if (i + j < bytesRead) {
+                        int b = bytes[i + j] & 0xFF;
+                        sb.append(String.format("%02x ", b));
+                        ascii.append(b >= 32 && b < 127 ? (char) b : '.');
+                    } else {
+                        sb.append("   ");
+                        ascii.append(' ');
+                    }
+                }
+                sb.append(" |").append(ascii).append("|\n");
+            }
+
+            // Also output raw hex string for programmatic use
+            sb.append("\nRaw hex: ");
+            for (int i = 0; i < bytesRead; i++) {
+                sb.append(String.format("%02x", bytes[i] & 0xFF));
+            }
+            sb.append("\n");
+
+            return sb.toString();
+        } catch (Exception e) {
+            return "Error reading bytes: " + e.getMessage();
+        }
+    }
+
+    /**
+     * List all open programs in Ghidra with their file paths and info.
+     * Shows which program is currently active.
+     */
+    private String listOpenPrograms() {
+        ProgramManager pm = tool.getService(ProgramManager.class);
+        if (pm == null) return "ProgramManager service not available";
+
+        Program current = pm.getCurrentProgram();
+        Program[] allPrograms = pm.getAllOpenPrograms();
+
+        if (allPrograms == null || allPrograms.length == 0) {
+            return "No programs open";
+        }
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("Open programs: ").append(allPrograms.length).append("\n\n");
+
+        for (Program p : allPrograms) {
+            boolean isActive = (current != null && p == current);
+            sb.append(isActive ? "* " : "  ");
+            sb.append(p.getName());
+            sb.append("\n");
+
+            // Domain file path (Ghidra project path)
+            if (p.getDomainFile() != null) {
+                sb.append("    Project path: ").append(p.getDomainFile().getPathname()).append("\n");
+            }
+
+            // Original executable path
+            String execPath = p.getExecutablePath();
+            if (execPath != null && !execPath.isEmpty()) {
+                sb.append("    Executable: ").append(execPath).append("\n");
+            }
+
+            // Format and language
+            sb.append("    Format: ").append(p.getExecutableFormat()).append("\n");
+            sb.append("    Language: ").append(p.getLanguageID()).append("\n");
+
+            // Memory size
+            long size = p.getMemory().getSize();
+            sb.append("    Memory size: ").append(size).append(" bytes\n");
+
+            sb.append("\n");
+        }
+
+        sb.append("(* = currently active program)");
+        return sb.toString();
+    }
+
+    /**
+     * Set the currently active program by name.
+     * All subsequent tool calls will operate on this program.
+     */
+    private String setCurrentProgram(String name) {
+        if (name == null || name.isEmpty()) return "No program name provided";
+
+        ProgramManager pm = tool.getService(ProgramManager.class);
+        if (pm == null) return "ProgramManager service not available";
+
+        Program[] allPrograms = pm.getAllOpenPrograms();
+        if (allPrograms == null || allPrograms.length == 0) {
+            return "No programs open";
+        }
+
+        for (Program p : allPrograms) {
+            if (p.getName().equals(name)) {
+                pm.setCurrentProgram(p);
+                return "Switched active program to: " + p.getName() + "\n"
+                    + "Executable: " + p.getExecutablePath() + "\n"
+                    + "Format: " + p.getExecutableFormat() + "\n"
+                    + "Language: " + p.getLanguageID();
+            }
+        }
+
+        // No exact match — try case-insensitive / substring match
+        for (Program p : allPrograms) {
+            if (p.getName().toLowerCase().contains(name.toLowerCase())) {
+                pm.setCurrentProgram(p);
+                return "Switched active program to: " + p.getName() + " (matched from '" + name + "')\n"
+                    + "Executable: " + p.getExecutablePath() + "\n"
+                    + "Format: " + p.getExecutableFormat() + "\n"
+                    + "Language: " + p.getLanguageID();
+            }
+        }
+
+        // List available for the user
+        StringBuilder sb = new StringBuilder("Program not found: " + name + "\nAvailable programs:\n");
+        for (Program p : allPrograms) {
+            sb.append("  - ").append(p.getName()).append("\n");
+        }
+        return sb.toString();
+    }
 
     /**
      * Parse query parameters from the URL, e.g. ?offset=10&limit=100

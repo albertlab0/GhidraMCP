@@ -287,6 +287,47 @@ def list_strings(offset: int = 0, limit: int = 2000, filter: str = None) -> list
         params["filter"] = filter
     return safe_get("strings", params)
 
+@mcp.tool()
+def get_bytes(address: str, length: int = 256) -> str:
+    """
+    Read raw bytes from program memory at the specified address.
+    Returns a hex dump with both hex and ASCII representation, plus a raw hex string.
+    Useful for reading data arrays, encrypted payloads, lookup tables, and other binary data.
+
+    Args:
+        address: Start address in hex format (e.g. "0x10032f010")
+        length: Number of bytes to read (default: 256, max: 65536)
+
+    Returns:
+        Hex dump with address, hex bytes, ASCII representation, and raw hex string
+    """
+    return "\n".join(safe_get("get_bytes", {"address": address, "length": length}))
+
+@mcp.tool()
+def list_programs() -> str:
+    """
+    List all programs currently open in Ghidra with their file paths and metadata.
+    Shows the currently active program, original executable path, format, language, and memory size.
+
+    Returns:
+        List of open programs with details
+    """
+    return "\n".join(safe_get("list_programs"))
+
+@mcp.tool()
+def set_current_program(name: str) -> str:
+    """
+    Set the currently active program by name. All subsequent tool calls will operate on this program.
+    Use list_programs first to see available programs.
+
+    Args:
+        name: Name of the program to switch to (exact or partial match)
+
+    Returns:
+        Confirmation with program details, or error with available programs
+    """
+    return safe_post("set_current_program", {"name": name})
+
 def main():
     parser = argparse.ArgumentParser(description="MCP server for Ghidra")
     parser.add_argument("--ghidra-server", type=str, default=DEFAULT_GHIDRA_SERVER,
